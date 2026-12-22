@@ -1,11 +1,15 @@
 
 import math
 import time
+from pathlib import Path
+
 import streamlit as st
+
+from integration.traffic_analyzer import get_traffic_updates
 
 
 # --------------------------------------------------
-# CONFIGURATION
+# 1. CONFIGURATION
 # --------------------------------------------------
 
 st.set_page_config(
@@ -19,12 +23,15 @@ MAX_GREEN = 60
 YELLOW_TIME = 3
 ALL_RED_TIME = 2
 
+PROJECT_ROOT = Path(__file__).resolve().parent
+VIDEO_PATH = PROJECT_ROOT / "sample_videos" / "traffic.mp4"
+
 st.title("🚦 Intelligent Traffic Management System")
-st.info("Prototype Mode: Simulated traffic observations")
+st.info("AI-powered adaptive traffic management prototype")
 
 
 # --------------------------------------------------
-# STEP 1: JUNCTION CONFIGURATION
+# 2. JUNCTION CONFIGURATION
 # --------------------------------------------------
 
 st.header("1. Junction Configuration")
@@ -37,22 +44,27 @@ number_of_roads = st.selectbox(
 
 
 # --------------------------------------------------
-# STEP 2: TRAFFIC SCENARIO SELECTION
+# 3. TRAFFIC SCENARIO
 # --------------------------------------------------
 
-st.header("2. Traffic Scenario")
+st.header("2. Traffic Source")
 
 scenario = st.selectbox(
-    "Choose a traffic condition",
+    "Choose traffic input source",
     [
         "Manual Input",
         "Normal Traffic",
         "Rush Hour",
-        "Uneven Traffic"
+        "Uneven Traffic",
+        "YOLO Video Detection"
     ]
 )
 
-# Sample traffic data
+
+# --------------------------------------------------
+# 4. SAMPLE TRAFFIC DATA
+# --------------------------------------------------
+
 scenario_data = {
 
     "Normal Traffic": [
@@ -84,32 +96,134 @@ scenario_data = {
 }
 
 
-# STEP 2: TRAFFIC INPUT
+# --------------------------------------------------
+# 5. INITIALIZE TRAFFIC INPUTS
+# --------------------------------------------------
 
-st.header("3. Traffic Input")
-
-# Detect scenario changes
 if "previous_scenario" not in st.session_state:
     st.session_state.previous_scenario = scenario
 
 if st.session_state.previous_scenario != scenario:
 
-    for i in range(number_of_roads):
+    if scenario != "YOLO Video Detection":
 
-        if scenario == "Manual Input":
-            values = (10, 20, 50)
+        for i in range(number_of_roads):
 
-        else:
-            values = scenario_data[scenario][i]
+            if scenario == "Manual Input":
+                values = (10, 20, 50)
 
-        st.session_state[f"vehicles_{i}"] = values[0]
-        st.session_state[f"waiting_{i}"] = values[1]
-        st.session_state[f"congestion_{i}"] = values[2]
+            else:
+                values = scenario_data[scenario][i]
+
+            st.session_state[f"vehicles_{i}"] = values[0]
+            st.session_state[f"waiting_{i}"] = values[1]
+            st.session_state[f"congestion_{i}"] = values[2]
 
     st.session_state.previous_scenario = scenario
 
 
-# Collect traffic input
+# --------------------------------------------------
+# 6. YOLO VIDEO DETECTION
+# --------------------------------------------------
+
+if scenario == "YOLO Video Detection":
+
+    st.subheader("AI Vehicle Detection")
+
+    st.info(
+        "YOLO will analyse the sample traffic video "
+        "and calculate vehicle counts for each road."
+    )
+
+    if number_of_roads != 4:
+        st.warning(
+            "The current YOLO detection module has four road regions. "
+            "Select 4 incoming roads for accurate mapping."
+        )
+
+    if st.button("Start YOLO Traffic Analysis"):
+
+        if not VIDEO_PATH.exists():
+
+            st.error(f"Video not found: {VIDEO_PATH}")
+
+        else:
+
+            video_display = st.empty()
+            traffic_display = st.empty()
+
+            latest_counts = {}
+
+            try:
+
+                for data in get_traffic_updates(VIDEO_PATH):
+
+                    video_display.image(
+                        data["frame"],
+                        caption="JARVIS AI Vehicle Detection",
+                        use_container_width=True
+                    )
+
+                    latest_counts = data["road_counts"]
+
+                    with traffic_display.container():
+
+                        st.subheader("Live Road-wise Vehicle Counts")
+
+                        cols = st.columns(4)
+
+                        for index, road in enumerate(
+                            ["Road A", "Road B", "Road C", "Road D"]
+                        ):
+
+                            cols[index].metric(
+                                road,
+                                latest_counts[road]
+                            )
+
+                        st.metric(
+                            "Total detected vehicles",
+                            data["total_count"]
+                        )
+
+                # Save the last processed frame's counts
+                for i in range(4):
+
+                    road_name = f"Road {chr(65 + i)}"
+
+                    st.session_state[f"vehicles_{i}"] = (
+                        latest_counts.get(road_name, 0)
+                    )
+
+                st.session_state.yolo_loaded = True
+
+                st.success(
+                    "YOLO analysis completed! "
+                    "Latest road-wise counts loaded into the controller."
+                )
+
+            except Exception as error:
+
+                st.error(f"YOLO processing failed: {error}")
+
+    if st.session_state.get("yolo_loaded", False):
+
+        st.success(
+            "YOLO vehicle counts are available for signal calculation."
+        )
+
+        st.caption(
+            "The controller uses the latest processed frame's counts."
+        )
+
+
+# --------------------------------------------------
+# 7. TRAFFIC INPUT
+# --------------------------------------------------
+
+st.divider()
+st.header("3. Traffic Input")
+
 roads = {}
 
 for i in range(number_of_roads):
@@ -120,7 +234,6 @@ for i in range(number_of_roads):
 
         col1, col2, col3 = st.columns(3)
 
-        # Initialize widget values
         if f"vehicles_{i}" not in st.session_state:
             st.session_state[f"vehicles_{i}"] = 10
 
@@ -156,9 +269,8 @@ for i in range(number_of_roads):
         }
 
 
-
 # --------------------------------------------------
-# STEP 3: PRIORITY CALCULATION FUNCTION
+# 8. PRIORITY CALCULATION
 # --------------------------------------------------
 
 def calculate_priority_scores(roads):
@@ -178,7 +290,9 @@ def calculate_priority_scores(roads):
     for road, data in roads.items():
 
         queue_score = data["vehicles"] / max_vehicles
+
         waiting_score = data["waiting"] / max_waiting
+
         congestion_score = data["congestion"] / 100
 
         scores[road] = (
@@ -191,7 +305,7 @@ def calculate_priority_scores(roads):
 
 
 # --------------------------------------------------
-# STEP 4: GREEN TIME CALCULATION FUNCTION
+# 9. GREEN TIME CALCULATION
 # --------------------------------------------------
 
 def calculate_green_time(priority):
@@ -207,26 +321,27 @@ def calculate_green_time(priority):
 
 
 # --------------------------------------------------
-# STEP 5: TRAFFIC PRIORITY ANALYSIS
+# 10. TRAFFIC PRIORITY ANALYSIS
 # --------------------------------------------------
 
 st.divider()
-st.header("3. Traffic Priority Analysis")
+st.header("4. Traffic Priority Analysis")
 
 scores = calculate_priority_scores(roads)
-
-
-# --------------------------------------------------
-# STEP 6: SIGNAL PRIORITY DECISION
-# --------------------------------------------------
-
-st.divider()
-st.header("4. Signal Priority Decision")
 
 for road, score in scores.items():
 
     st.write(f"**{road}: {score:.3f}**")
+
     st.progress(score)
+
+
+# --------------------------------------------------
+# 11. SIGNAL PRIORITY DECISION
+# --------------------------------------------------
+
+st.divider()
+st.header("5. Signal Priority Decision")
 
 priority_road = max(scores, key=scores.get)
 
@@ -236,19 +351,16 @@ st.success(
 
 
 # --------------------------------------------------
-# STEP 7: SIGNAL SCHEDULING ENGINE
+# 12. SIGNAL SCHEDULING ENGINE
 # --------------------------------------------------
 
 st.divider()
-st.header("5. Signal Scheduling Engine")
+st.header("6. Signal Scheduling Engine")
 
-
-# Initialize fairness rotation
 if "tie_rotation" not in st.session_state:
     st.session_state.tie_rotation = 0
 
 
-# Sort roads by priority
 base_sorted_roads = sorted(
     scores,
     key=scores.get,
@@ -256,7 +368,7 @@ base_sorted_roads = sorted(
 )
 
 
-# Group roads having equal priority
+# Group roads with equal priority
 priority_groups = []
 
 for road in base_sorted_roads:
@@ -269,13 +381,15 @@ for road in base_sorted_roads:
             abs_tol=1e-9
         )
     ):
+
         priority_groups.append([road])
 
     else:
+
         priority_groups[-1].append(road)
 
 
-# Rotate every group of tied roads
+# Rotate tied roads fairly
 sorted_roads = []
 
 for group in priority_groups:
@@ -291,7 +405,6 @@ for group in priority_groups:
     sorted_roads.extend(group)
 
 
-# Display proposed signal sequence
 st.subheader("Proposed Signal Sequence")
 
 for index, road in enumerate(sorted_roads):
@@ -310,21 +423,15 @@ for index, road in enumerate(sorted_roads):
 
     st.progress(priority)
 
-st.info(
-    "This is a proposed scheduling sequence, "
-    "not a live traffic signal controller."
-)
-
 
 # --------------------------------------------------
-# STEP 8: AUTOMATIC SIGNAL SIMULATION
+# 13. AUTOMATIC SIGNAL SIMULATION
 # --------------------------------------------------
 
 st.divider()
-st.header("6. Automatic Signal Simulation")
+st.header("7. Automatic Signal Simulation")
 
 
-# Initialize simulation state
 if "road_index" not in st.session_state:
     st.session_state.road_index = 0
 
@@ -335,7 +442,6 @@ if "stage_start" not in st.session_state:
     st.session_state.stage_start = time.time()
 
 
-# Keep road index valid if junction size changes
 st.session_state.road_index %= len(sorted_roads)
 
 stages = ["GREEN", "YELLOW", "ALL-RED"]
@@ -349,7 +455,6 @@ current_stage = stages[
 ]
 
 
-# Calculate current signal timing
 priority = scores[current_road]
 
 green_time = calculate_green_time(priority)
@@ -390,7 +495,7 @@ st.metric("Time Remaining", f"{remaining} seconds")
 
 
 # --------------------------------------------------
-# SIGNAL TRANSITION FUNCTION
+# 14. SIGNAL TRANSITION FUNCTION
 # --------------------------------------------------
 
 def advance_signal():
@@ -405,10 +510,8 @@ def advance_signal():
 
         if st.session_state.road_index == len(sorted_roads) - 1:
 
-            # Complete cycle finished
             st.session_state.road_index = 0
 
-            # Rotate tied roads for the next cycle
             st.session_state.tie_rotation += 1
 
         else:
@@ -419,40 +522,43 @@ def advance_signal():
 
 
 # --------------------------------------------------
-# MANUAL SIGNAL ADVANCE
+# 15. MANUAL SIGNAL ADVANCE
 # --------------------------------------------------
 
-if st.button("Advance Signal", key="advance_signal_button"):
+if st.button("Advance Signal"):
 
     advance_signal()
+
     st.rerun()
 
 
 # --------------------------------------------------
-# AUTOMATIC SIGNAL TRANSITION
+# 16. AUTOMATIC SIGNAL TRANSITION
 # --------------------------------------------------
 
 if elapsed >= durations[st.session_state.signal_stage]:
 
     advance_signal()
+
     st.rerun()
 
 
 # --------------------------------------------------
-# COUNTDOWN REFRESH
+# 17. COUNTDOWN REFRESH
 # --------------------------------------------------
 
 if remaining > 0:
 
     time.sleep(1)
+
     st.rerun()
 
 
 # --------------------------------------------------
-# RESET SIMULATION
+# 18. RESET SIMULATION
 # --------------------------------------------------
 
-if st.button("Reset Simulation", key="reset_simulation_button"):
+if st.button("Reset Simulation"):
 
     st.session_state.road_index = 0
     st.session_state.signal_stage = 0
